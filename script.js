@@ -48,6 +48,11 @@ function saveDB() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
 }
 
+// Texto digitado pelo usuário que vai parar dentro de innerHTML (nome de produto etc.).
+function esc(texto) {
+  return String(texto == null ? "" : texto).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
 function generateId(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -1243,6 +1248,7 @@ function calcularValorItem(produto, quantidade, config = db.configuracoes) {
     return kits * config.precoKit4Trufas + avulsas * config.precoTrufa;
   }
   if (produto.tipo === "brigadeiro") return calcularValorBrigadeiro(quantidade, config);
+  if (produto.tipo === TIPO_PRODUTO_CUSTOM) return arred2(precoProdutoCustom(produto, config) * quantidade);
   const preco = produto.tipo === "salgado" ? config.precoSalgado : config.precoRefrigerante;
   return preco * quantidade;
 }
@@ -1251,7 +1257,21 @@ function precoUnitario(produto, config = db.configuracoes) {
   if (produto.tipo === "salgado") return config.precoSalgado;
   if (produto.tipo === "refrigerante") return config.precoRefrigerante;
   if (produto.tipo === "brigadeiro") return precosBrigadeiro(config).p1;
+  if (produto.tipo === TIPO_PRODUTO_CUSTOM) return precoProdutoCustom(produto, config);
   return config.precoTrufa;
+}
+
+// Produtos criados pelo próprio app (botão "+ Novo produto" no Estoque). O preço fica nas
+// configurações, na chave "precoProduto_<id>", então não precisa mudar nada no banco.
+const TIPO_PRODUTO_CUSTOM = "outro";
+
+function chavePrecoProduto(produtoId) {
+  return `precoProduto_${produtoId}`;
+}
+
+function precoProdutoCustom(produto, config = db.configuracoes) {
+  const v = Number(config[chavePrecoProduto(produto.id)]);
+  return isNaN(v) ? 0 : v;
 }
 
 // Brigadeiro: 1 por R$ 11, 2 por R$ 22 e, a partir de 3, R$ 10 cada (3 = 30, 4 = 40...).
@@ -1282,8 +1302,17 @@ const ORDEM_PRODUTOS = [PRODUTO_IDS.SALGADO, PRODUTO_IDS.REFRIGERANTE, PRODUTO_I
 // no banco para o histórico (vendas antigas de trufa seguem aparecendo nos relatórios).
 const PRODUTOS_ESCONDIDOS = [PRODUTO_IDS.TRUFA];
 
+// Produtos "excluídos" pelo app que já tiveram venda (ou são dos 3 fixos) só ficam ocultos, pra
+// não perder o histórico. A lista fica nas configurações (chave "produtosOcultos", ids separados por vírgula).
+function idsProdutosOcultos() {
+  return String(db.configuracoes.produtosOcultos || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 function produtoVisivel(id) {
-  return !PRODUTOS_ESCONDIDOS.includes(id);
+  return !PRODUTOS_ESCONDIDOS.includes(id) && !idsProdutosOcultos().includes(id);
 }
 
 function posicaoProduto(id) {
@@ -2008,6 +2037,15 @@ function gerarRelatorio(filtro, customStart, customEnd, opcoes = {}) {
     refrigerantes: somaPorTipo("refrigerante"),
     trufas: somaPorTipo("trufa"),
     brigadeiros: somaPorTipo("brigadeiro"),
+    // produtos criados pelo app: uma linha por produto, só os que venderam no período
+    outrosProdutos: db.produtos
+      .filter((p) => p.tipo === TIPO_PRODUTO_CUSTOM)
+      .map((p) => ({
+        nome: p.nome,
+        icon: p.icon,
+        quantidade: itensPeriodo.filter((i) => i.produtoId === p.id).reduce((sum, i) => sum + i.quantidade, 0),
+      }))
+      .filter((o) => o.quantidade > 0),
     faturamentoTotal,
     valorRecebidoVista,
     valorRecebidoFiado,
@@ -3169,9 +3207,10 @@ function renderEstoque() {
 
   el.innerHTML = `
     <h2 class="view-title">📦 Estoque</h2>
+    <button class="btn btn--secondary btn--block" data-action="novo-produto">+ Novo produto</button>
     <ul class="list">
       ${db.estoque
-        .filter((e) => produtoVisivel(e.produtoId))
+        .filter((e) => produtoVisivel(e.produtoId) && getProduto(e.produtoId))
         .map((e) => {
           const produto = getProduto(e.produtoId);
           const baixo = e.quantidadeAtual < e.estoqueMinimo;
@@ -3188,11 +3227,28 @@ function renderEstoque() {
               <button class="btn btn--small btn--secondary" data-action="saida" data-produto="${e.produtoId}">➖ Saída</button>
               <button class="btn btn--small btn--secondary" data-action="ajuste" data-produto="${e.produtoId}">🔄 Ajustar</button>
               <button class="btn btn--small btn--ghost" data-action="minimo" data-produto="${e.produtoId}">Editar mínimo</button>
+              ${produto.tipo === TIPO_PRODUTO_CUSTOM ? `<button class="btn btn--small btn--ghost" data-action="editar-produto" data-produto="${e.produtoId}">✏️ Editar produto</button>` : ""}
+              <button class="btn btn--small btn--ghost" data-action="excluir-produto" data-produto="${e.produtoId}">🗑️ Excluir produto</button>
             </div>
           </li>`;
         })
         .join("")}
     </ul>
+    ${
+      produtosOcultosRestauraveis().length
+        ? `<h4 class="section-subtitle">Produtos excluídos (histórico mantido)</h4>
+    <ul class="list">
+      ${produtosOcultosRestauraveis()
+        .map(
+          (p) => `<li class="stock-card">
+            <div class="stock-card__header"><span>${p.icon} ${p.nome}</span></div>
+            <div class="stock-card__actions"><button class="btn btn--small btn--secondary" data-action="restaurar-produto" data-produto="${p.id}">↩️ Voltar a vender</button></div>
+          </li>`
+        )
+        .join("")}
+    </ul>`
+        : ""
+    }
   `;
 
   el.querySelectorAll("[data-action]").forEach((btn) => {
@@ -3200,7 +3256,150 @@ function renderEstoque() {
   });
 }
 
+// Produtos que o usuário excluiu pelo app mas que continuam no banco por terem histórico de vendas.
+function produtosOcultosRestauraveis() {
+  const ocultos = idsProdutosOcultos();
+  return db.produtos.filter((p) => ocultos.includes(p.id));
+}
+
+const ICONES_PRODUTO = ["🍕", "🥪", "🍔", "🌭", "🧁", "🍰", "🍩", "🍪", "🥐", "🧃", "☕", "🍫", "🍬", "🥟", "🥤"];
+
+function limparNomeProduto(nome) {
+  return String(nome || "").replace(/[<>&"'`]/g, "").trim().slice(0, 40);
+}
+
+function abrirNovoProduto() {
+  openPrompt({
+    title: "+ Novo produto",
+    fields: [
+      { id: "nome", label: "Nome do produto", type: "text", placeholder: "Ex.: Coxinha de frango" },
+      { id: "preco", label: "Preço (R$)", type: "number", inputmode: "decimal", step: "0.01", value: "" },
+      { id: "icon", label: "Ícone (um emoji)", type: "text", value: "🍴" },
+      { id: "estoque", label: "Quantidade em estoque agora", type: "number", inputmode: "numeric", value: "0" },
+      { id: "minimo", label: "Estoque mínimo (alerta)", type: "number", inputmode: "numeric", value: "0" },
+    ],
+    confirmText: "Cadastrar",
+    onSubmit: (v) => {
+      const nome = limparNomeProduto(v.nome);
+      if (!nome) return showToast("Informe o nome do produto.");
+      if (!(v.preco > 0)) return showToast("Informe um preço maior que zero.");
+      if (db.produtos.some((p) => produtoVisivel(p.id) && p.nome.toLowerCase() === nome.toLowerCase())) {
+        return showToast("Já existe um produto com esse nome.");
+      }
+      criarProduto({
+        nome,
+        preco: arred2(v.preco),
+        icon: limparNomeProduto(v.icon) || "🍴",
+        quantidade: Math.max(0, Math.round(v.estoque)),
+        minimo: Math.max(0, Math.round(v.minimo)),
+      });
+      showToast(`${nome} cadastrado!`);
+      renderEstoque();
+    },
+  });
+}
+
+function criarProduto({ nome, preco, icon, quantidade, minimo }) {
+  const produto = { id: generateId("p"), nome, tipo: TIPO_PRODUTO_CUSTOM, unidade: "un", icon };
+  db.produtos.push(produto);
+  db.estoque.push({ produtoId: produto.id, quantidadeAtual: quantidade, estoqueMinimo: minimo });
+  const chave = chavePrecoProduto(produto.id);
+  db.configuracoes[chave] = preco;
+  saveDB();
+  // o produto precisa existir antes do estoque (o estoque aponta pra ele)
+  syncSequencial([
+    ["upsert", { sheet: "Produtos", row: produto }],
+    ["upsert", { sheet: "Estoque", row: { produtoId: produto.id, quantidadeAtual: quantidade, estoqueMinimo: minimo } }],
+    ["saveConfig", { config: { [chave]: preco } }],
+  ]);
+}
+
+function abrirEditarProduto(produtoId) {
+  const produto = getProduto(produtoId);
+  if (!produto) return;
+  openPrompt({
+    title: `✏️ Editar produto — ${produto.nome}`,
+    fields: [
+      { id: "nome", label: "Nome do produto", type: "text", value: produto.nome },
+      { id: "preco", label: "Preço (R$)", type: "number", inputmode: "decimal", step: "0.01", value: precoProdutoCustom(produto) },
+      { id: "icon", label: "Ícone (um emoji)", type: "text", value: produto.icon },
+    ],
+    confirmText: "Salvar",
+    onSubmit: (v) => {
+      const nome = limparNomeProduto(v.nome);
+      if (!nome) return showToast("Informe o nome do produto.");
+      if (!(v.preco > 0)) return showToast("Informe um preço maior que zero.");
+      produto.nome = nome;
+      produto.icon = limparNomeProduto(v.icon) || produto.icon;
+      const chave = chavePrecoProduto(produto.id);
+      db.configuracoes[chave] = arred2(v.preco);
+      saveDB();
+      syncSequencial([
+        ["upsert", { sheet: "Produtos", row: produto }],
+        ["saveConfig", { config: { [chave]: db.configuracoes[chave] } }],
+      ]);
+      showToast("Produto atualizado! Vendas antigas mantêm o valor que tinham.");
+      renderEstoque();
+    },
+  });
+}
+
+function produtoTemVendas(produtoId) {
+  return db.itensVenda.some((i) => i.produtoId === produtoId);
+}
+
+function confirmarExcluirProduto(produtoId) {
+  const produto = getProduto(produtoId);
+  if (!produto) return;
+  const apagarDeVez = produto.tipo === TIPO_PRODUTO_CUSTOM && !produtoTemVendas(produtoId);
+  openConfirm({
+    title: "🗑️ Excluir produto",
+    message: apagarDeVez
+      ? `Excluir ${produto.nome}? Ele nunca foi vendido, então some de vez do sistema.`
+      : `Excluir ${produto.nome}? Ele sai da venda e do estoque, mas as vendas já feitas continuam nos relatórios. Dá para trazer de volta depois em "Produtos excluídos".`,
+    confirmText: "Excluir",
+    danger: true,
+    onConfirm: () => {
+      excluirProduto(produtoId, apagarDeVez);
+      showToast(`${produto.nome} excluído.`);
+      renderEstoque();
+    },
+  });
+}
+
+function excluirProduto(produtoId, apagarDeVez) {
+  if (apagarDeVez) {
+    db.produtos = db.produtos.filter((p) => p.id !== produtoId);
+    db.estoque = db.estoque.filter((e) => e.produtoId !== produtoId);
+    delete db.configuracoes[chavePrecoProduto(produtoId)];
+    saveDB();
+    syncSequencial([
+      ["deletar", { sheet: "Estoque", id: produtoId }],
+      ["deletar", { sheet: "Produtos", id: produtoId }],
+    ]);
+    return;
+  }
+  definirProdutoOculto(produtoId, true);
+}
+
+function definirProdutoOculto(produtoId, ocultar) {
+  const ids = idsProdutosOcultos().filter((id) => id !== produtoId);
+  if (ocultar) ids.push(produtoId);
+  db.configuracoes.produtosOcultos = ids.join(",");
+  saveDB();
+  syncInBackground("saveConfig", { config: { produtosOcultos: db.configuracoes.produtosOcultos } });
+}
+
 function handleEstoqueAction(acao, produtoId) {
+  if (acao === "novo-produto") return abrirNovoProduto();
+  if (acao === "editar-produto") return abrirEditarProduto(produtoId);
+  if (acao === "excluir-produto") return confirmarExcluirProduto(produtoId);
+  if (acao === "restaurar-produto") {
+    definirProdutoOculto(produtoId, false);
+    showToast("Produto voltou para a venda e o estoque.");
+    return renderEstoque();
+  }
+
   const produto = getProduto(produtoId);
   const registro = getEstoque(produtoId);
 
@@ -3313,6 +3512,7 @@ function renderRelatorio() {
         <div class="stat-box"><span>🥤 Refrigerantes</span><strong>${relatorio.refrigerantes}</strong></div>
         <div class="stat-box"><span>🍬 Brigadeiros</span><strong>${relatorio.brigadeiros}</strong></div>
         ${relatorio.trufas > 0 ? `<div class="stat-box"><span>🍫 Trufas (vendas antigas)</span><strong>${relatorio.trufas}</strong></div>` : ""}
+        ${relatorio.outrosProdutos.map((o) => `<div class="stat-box"><span>${esc(o.icon)} ${esc(o.nome)}</span><strong>${o.quantidade}</strong></div>`).join("")}
       </div>
 
       <h4 class="section-subtitle">Ciclos do dia (pelo horário do lançamento)</h4>
