@@ -825,6 +825,7 @@ function oferecerMigracaoParaSupabase() {
 async function enviarTudoParaPlanilha() {
   if (!apiUrl) return;
   await apiPost("importarTudo", {
+    produtos: db.produtos,
     clientes: db.clientes,
     vendas: db.vendas,
     itensVenda: db.itensVenda,
