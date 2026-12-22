@@ -159,9 +159,10 @@ async function apiPost(action, payload) {
    é o login — só o usuário da equipe consegue ler e gravar.
    ========================================================================== */
 
-const SUPABASE_URL = "https://pznccjxpvesdogykqfnw.supabase.co"; // ex.: "https://abcdefgh.supabase.co"
-const SUPABASE_ANON_KEY = "sb_publishable_JtfblayNSjzPmh9vpHX-ng_LnoLZygH"; // chave pública (anon / publishable) — nunca a service_role
-const SUPABASE_EMAIL = "diegoespedito63@gmail.com"; // e-mail do usuário único da equipe (a senha é digitada no app)
+// Supabase DESLIGADO (voltamos para a planilha do Google). Para religar, preencha as 3 linhas abaixo.
+const SUPABASE_URL = ""; // ex.: "https://abcdefgh.supabase.co"
+const SUPABASE_ANON_KEY = ""; // chave pública (anon / publishable) — nunca a service_role
+const SUPABASE_EMAIL = ""; // e-mail do usuário único da equipe (a senha é digitada no app)
 
 function usandoSupabase() {
   return !!(SUPABASE_URL && SUPABASE_ANON_KEY && SUPABASE_EMAIL);
