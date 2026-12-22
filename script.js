@@ -601,8 +601,11 @@ function setSyncStatus(status) {
 
 // Puxa o estado atual da planilha e substitui os dados locais por ele
 // (usado na abertura do app e no botão "Sincronizar agora").
+let importandoParaPlanilha = false; // true enquanto "Importar dados" envia o arquivo para a planilha
+
 async function syncFromRemote({ silent = false } = {}) {
   if (!apiUrl) return;
+  if (importandoParaPlanilha) return; // a planilha ainda tem os dados antigos: puxar agora apagaria a importação
   if (gravacoesPendentes > 0 && Date.now() - gravacoesDesde < 120000) {
     // Ainda enviando algo: puxar agora sobrescreveria o que a tela acabou de mostrar.
     if (!silent) showToast("Aguarde: ainda enviando dados para a planilha...");
@@ -3748,6 +3751,48 @@ function exportarDados() {
   showToast("Dados exportados!");
 }
 
+// Envia os dados recém-importados para a planilha e confere se ela ficou igual.
+// Enquanto isso, o app NÃO puxa a planilha (importandoParaPlanilha) — ela ainda
+// está com os dados antigos e sobrescreveria o que acabou de ser importado.
+async function enviarImportacaoParaPlanilha() {
+  importandoParaPlanilha = true;
+  setSyncStatus("syncing");
+  showToast("📤 Enviando para a planilha... não feche o app (pode levar 1 a 2 minutos).");
+  try {
+    await enviarTudoParaPlanilha();
+    const remoto = await apiFetchAll();
+    const conferem =
+      (remoto.vendas || []).length === db.vendas.length &&
+      (remoto.itensVenda || []).length === db.itensVenda.length &&
+      (remoto.pagamentos || []).length === db.pagamentos.length;
+    setSyncStatus("online");
+    openConfirm({
+      title: conferem ? "✅ Planilha atualizada" : "⚠️ Planilha diferente do arquivo",
+      message: [
+        `Vendas: planilha <strong>${(remoto.vendas || []).length}</strong> · arquivo <strong>${db.vendas.length}</strong>`,
+        `Itens de venda: planilha <strong>${(remoto.itensVenda || []).length}</strong> · arquivo <strong>${db.itensVenda.length}</strong>`,
+        `Pagamentos: planilha <strong>${(remoto.pagamentos || []).length}</strong> · arquivo <strong>${db.pagamentos.length}</strong>`,
+        `Clientes: planilha <strong>${(remoto.clientes || []).length}</strong> · arquivo <strong>${db.clientes.length}</strong>`,
+        "",
+        conferem ? "Tudo certo: a planilha tem os mesmos dados do arquivo." : "Os números não batem. Não registre vendas e avise quem cuida do sistema.",
+      ].join("\n"),
+      confirmText: "OK",
+      somenteConfirmar: true,
+    });
+  } catch (err) {
+    console.error("Erro ao enviar a importação:", err);
+    setSyncStatus("offline");
+    openConfirm({
+      title: "⚠️ Não enviou para a planilha",
+      message: `Os dados foram importados só neste aparelho. Motivo: ${esc(err.message || "erro desconhecido")}.\n\nNão registre vendas e não feche o app; tente de novo em Configurações → Enviar dados deste aparelho para a planilha.`,
+      confirmText: "OK",
+      somenteConfirmar: true,
+    });
+  } finally {
+    importandoParaPlanilha = false;
+  }
+}
+
 function importarDados(file) {
   const reader = new FileReader();
   reader.onload = () => {
@@ -3762,12 +3807,18 @@ function importarDados(file) {
         message: "Isso substituirá todos os dados atuais pelos dados do arquivo importado. Deseja continuar?",
         confirmText: "Importar",
         danger: true,
-        onConfirm: () => {
+        onConfirm: async () => {
           db = novosDados;
           saveDB();
-          showToast("Dados importados com sucesso!");
           closeOverlay("overlay-configuracoes");
           switchView("inicio");
+          // Conectado à planilha: envia na hora o que foi importado. Sem isso, a próxima
+          // sincronização (a cada 1 min) puxava a planilha antiga e apagava a importação.
+          if (apiUrl && !usandoSupabase()) {
+            await enviarImportacaoParaPlanilha();
+          } else {
+            showToast("Dados importados com sucesso!");
+          }
         },
       });
     } catch (err) {
