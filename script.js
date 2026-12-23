@@ -661,7 +661,7 @@ async function syncFromRemote({ silent = false } = {}) {
       origem: usandoSupabase() ? "supabase" : "planilha",
       ...remote,
       vendas: remote.vendas.map((v) => ({ ...v, dataPrevisaoPagamento: normalizarDataChave(v.dataPrevisaoPagamento) })),
-      configuracoes: remote.configuracoes || { ...DEFAULT_CONFIGURACOES },
+      configuracoes: { ...DEFAULT_CONFIGURACOES, ...(remote.configuracoes || {}) },
     };
     garantirProdutosPadrao();
     garantirClienteAvulso();
@@ -3801,6 +3801,12 @@ function importarDados(file) {
       const chavesEsperadas = ["clientes", "produtos", "vendas", "itensVenda", "pagamentos", "estoque", "configuracoes"];
       const valido = chavesEsperadas.every((k) => k in novosDados);
       if (!valido) throw new Error("Arquivo em formato inválido.");
+      // Backup vindo do banco guarda os preços como texto ("9.9"): vira número, senão a
+      // planilha pode ler como data e o preço do produto sai errado.
+      Object.keys(novosDados.configuracoes || {}).forEach((k) => {
+        const v = novosDados.configuracoes[k];
+        if (typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v.trim())) novosDados.configuracoes[k] = Number(v);
+      });
 
       openConfirm({
         title: "Importar dados",
